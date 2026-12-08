@@ -1,6 +1,6 @@
 # CareQueue real-time event contract
 
-The web app and future mobile clients use Socket.IO for server-to-client updates. REST APIs remain the only way to create or change bookings, slots, leave requests, and notification read state.
+The web and mobile apps use Socket.IO for server-to-client updates. REST APIs remain the only way to create or change bookings, slots, leave requests, and notification read state.
 
 ## Connect
 
