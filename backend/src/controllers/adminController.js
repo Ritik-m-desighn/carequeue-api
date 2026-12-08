@@ -1,0 +1,781 @@
+import mongoose from "mongoose";
+import bcrypt from "bcrypt";
+import User from "../models/User.js";
+import Doctor from "../models/Doctor.js";
+import Slot from "../models/Slot.js";
+import Booking from "../models/Booking.js";
+import LeaveRequest from "../models/LeaveRequest.js";
+import Notification from "../models/Notification.js";
+import { syncQueueCounter } from "../utils/queue.js";
+
+export const createDoctor = async (req, res) => {
+  try {
+    const {
+      name,
+      email,
+      password,
+      specialization,
+      contactNumber,
+      clinicName,
+    } = req.body;
+
+    if (
+      !name ||
+      !email ||
+      !password ||
+      !specialization ||
+      !contactNumber ||
+      !clinicName
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "All fields are required",
+      });
+    }
+
+    const existingUser = await User.findOne({ email });
+
+    if (existingUser) {
+      return res.status(409).json({
+        success: false,
+        message: "Email already registered",
+      });
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+
+    const user = await User.create({
+      name,
+      email,
+      password: hashedPassword,
+      role: "doctor",
+    });
+
+    const doctor = await Doctor.create({
+      userId: user._id,
+      name,
+      specialization,
+      contactNumber,
+      clinicName,
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Doctor created successfully",
+      doctor,
+      user: {
+        id: user._id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+export const createAdmin = async (req, res) => {
+  try {
+    const { name, email, password } = req.body;
+
+    if (!name || !email || !password) {
+      return res.status(400).json({
+        success: false,
+        message: "All fields are required",
+      });
+    }
+
+    const existingUser = await User.findOne({ email });
+
+    if (existingUser) {
+      return res.status(409).json({
+        success: false,
+        message: "Email already registered",
+      });
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+
+    const admin = await User.create({
+      name,
+      email,
+      password: hashedPassword,
+      role: "admin",
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Admin created successfully",
+      admin: {
+        id: admin._id,
+        name: admin.name,
+        email: admin.email,
+        role: admin.role,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+export const getAllDoctors = async (req, res) => {
+  try {
+    const doctors = await Doctor.find()
+      .populate("userId", "email isActive role")
+      .sort({ createdAt: -1 });
+
+    return res.status(200).json({
+      success: true,
+      count: doctors.length,
+      doctors,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+export const getDoctorById = async (req, res) => {
+  try {
+    const doctor = await Doctor.findById(req.params.id)
+      .populate("userId", "email isActive role");
+
+    if (!doctor) {
+      return res.status(404).json({
+        success: false,
+        message: "Doctor not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      doctor,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+export const updateDoctor = async (req, res) => {
+  try {
+    const { specialization, contactNumber, clinicName, isAvailable } =
+      req.body;
+
+    const doctor = await Doctor.findById(req.params.id);
+
+    if (!doctor) {
+      return res.status(404).json({
+        success: false,
+        message: "Doctor not found",
+      });
+    }
+
+    if (specialization !== undefined) {
+      doctor.specialization = specialization;
+    }
+
+    if (contactNumber !== undefined) {
+      doctor.contactNumber = contactNumber;
+    }
+
+    if (clinicName !== undefined) {
+      doctor.clinicName = clinicName;
+    }
+
+    if (isAvailable !== undefined) {
+      doctor.isAvailable = isAvailable;
+    }
+
+    await doctor.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Doctor updated successfully",
+      doctor,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+export const updateDoctorStatus = async (req, res) => {
+  try {
+    const { isActive } = req.body;
+
+    if (typeof isActive !== "boolean") {
+      return res.status(400).json({
+        success: false,
+        message: "isActive must be true or false",
+      });
+    }
+
+    const doctor = await Doctor.findById(req.params.id);
+
+    if (!doctor) {
+      return res.status(404).json({
+        success: false,
+        message: "Doctor not found",
+      });
+    }
+
+    const user = await User.findByIdAndUpdate(
+      doctor.userId,
+      { isActive },
+      { new: true }
+    ).select("-password");
+
+    return res.status(200).json({
+      success: true,
+      message: `Doctor account ${isActive ? "activated" : "deactivated"} successfully`,
+      user,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+export const createSlot = async (req, res) => {
+  try {
+    const {
+      doctorId,
+      date,
+      startTime,
+      endTime,
+      capacity,
+    } = req.body;
+
+    if (!doctorId || !date || !startTime || !endTime || !capacity) {
+      return res.status(400).json({
+        success: false,
+        message: "All fields are required",
+      });
+    }
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return res.status(400).json({
+        success: false,
+        message: "Date must use YYYY-MM-DD format",
+      });
+    }
+
+    if (startTime >= endTime) {
+      return res.status(400).json({
+        success: false,
+        message: "End time must be after start time",
+      });
+    }
+
+    if (!Number.isInteger(capacity) || capacity < 1) {
+      return res.status(400).json({
+        success: false,
+        message: "Capacity must be a positive integer",
+      });
+    }
+
+    const doctor = await Doctor.findById(doctorId);
+
+    if (!doctor) {
+      return res.status(404).json({
+        success: false,
+        message: "Doctor not found",
+      });
+    }
+
+    const slot = await Slot.create({
+      doctorId,
+      date,
+      startTime,
+      endTime,
+      capacity,
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Slot created successfully",
+      slot,
+    });
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: "A slot with this doctor, date and start time already exists",
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+export const getAllSlots = async (req, res) => {
+  try {
+    const { doctorId, date } = req.query;
+
+    const filter = {};
+
+    if (doctorId) filter.doctorId = doctorId;
+    if (date) filter.date = date;
+
+    const slots = await Slot.find(filter)
+      .populate("doctorId", "name specialization clinicName")
+      .sort({ date: 1, startTime: 1 });
+
+    return res.status(200).json({
+      success: true,
+      count: slots.length,
+      slots,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+export const updateSlot = async (req, res) => {
+  try {
+    const { startTime, endTime, capacity, isActive } = req.body;
+
+    const slot = await Slot.findById(req.params.id);
+
+    if (!slot) {
+      return res.status(404).json({
+        success: false,
+        message: "Slot not found",
+      });
+    }
+
+    if (startTime !== undefined) {
+      slot.startTime = startTime;
+    }
+
+    if (endTime !== undefined) {
+      slot.endTime = endTime;
+    }
+
+    if (capacity !== undefined) {
+      if (!Number.isInteger(capacity) || capacity < slot.bookedCount) {
+        return res.status(400).json({
+          success: false,
+          message: `Capacity cannot be less than current bookings (${slot.bookedCount})`,
+        });
+      }
+
+      slot.capacity = capacity;
+    }
+
+    if (isActive !== undefined) {
+      if (typeof isActive !== "boolean") {
+        return res.status(400).json({
+          success: false,
+          message: "isActive must be true or false",
+        });
+      }
+
+      slot.isActive = isActive;
+    }
+
+    if (
+      slot.startTime &&
+      slot.endTime &&
+      slot.startTime >= slot.endTime
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "End time must be after start time",
+      });
+    }
+
+    await slot.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Slot updated successfully",
+      slot,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+export const updateSlotStatus = async (req, res) => {
+  try {
+    const { isActive } = req.body;
+
+    if (typeof isActive !== "boolean") {
+      return res.status(400).json({
+        success: false,
+        message: "isActive must be true or false",
+      });
+    }
+
+    const slot = await Slot.findByIdAndUpdate(
+      req.params.id,
+      { isActive },
+      { new: true, runValidators: true }
+    );
+
+    if (!slot) {
+      return res.status(404).json({
+        success: false,
+        message: "Slot not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `Slot ${isActive ? "activated" : "deactivated"} successfully`,
+      slot,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+export const getAllBookings = async (req, res) => {
+  try {
+    const { doctorId, date, status } = req.query;
+
+    const filter = {};
+
+    if (doctorId) filter.doctorId = doctorId;
+    if (date) filter.appointmentDate = date;
+    if (status) filter.status = status;
+
+    const bookings = await Booking.find(filter)
+      .populate("customerId", "name email")
+      .populate("doctorId", "name specialization clinicName")
+      .populate("slotId", "startTime endTime")
+      .sort({ createdAt: -1 });
+
+    return res.status(200).json({
+      success: true,
+      count: bookings.length,
+      bookings,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+export const getBookingById = async (req, res) => {
+  try {
+    const booking = await Booking.findById(req.params.id)
+      .populate("customerId", "name email")
+      .populate("doctorId", "name specialization clinicName")
+      .populate("slotId", "date startTime endTime");
+
+    if (!booking) {
+      return res.status(404).json({
+        success: false,
+        message: "Booking not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      booking,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+export const cancelBookingByAdmin = async (req, res) => {
+  try {
+    const booking = await Booking.findOneAndUpdate(
+      {
+        _id: req.params.id,
+        status: "confirmed",
+      },
+      {
+        status: "cancelled",
+      },
+      {
+        new: true,
+      }
+    );
+
+    if (!booking) {
+      return res.status(404).json({
+        success: false,
+        message: "Confirmed booking not found",
+      });
+    }
+
+    await Slot.findOneAndUpdate(
+      {
+        _id: booking.slotId,
+        bookedCount: { $gt: 0 },
+      },
+      {
+        $inc: { bookedCount: -1 },
+      }
+    );
+
+    await syncQueueCounter(booking.doctorId, booking.appointmentDate);
+
+    return res.status(200).json({
+      success: true,
+      message: "Booking cancelled successfully",
+      booking,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+export const resetDoctorPassword = async (req, res) => {
+  try {
+    const { password } = req.body;
+
+    if (!password || password.length < 6) {
+      return res.status(400).json({
+        success: false,
+        message: "Password must be at least 6 characters",
+      });
+    }
+
+    const doctor = await Doctor.findById(req.params.id);
+
+    if (!doctor) {
+      return res.status(404).json({
+        success: false,
+        message: "Doctor not found",
+      });
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+
+    await User.findByIdAndUpdate(doctor.userId, {
+      password: hashedPassword,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "Doctor password reset successfully",
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+export const getAllLeaveRequests = async (req, res) => {
+  try {
+    const leaves = await LeaveRequest.find()
+      .populate("doctorId", "name specialization clinicName")
+      .populate("reviewedBy", "name email")
+      .sort({ createdAt: -1 });
+
+    return res.status(200).json({
+      success: true,
+      count: leaves.length,
+      leaves,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+export const reviewLeaveRequest = async (req, res) => {
+  try {
+    const { status } = req.body;
+
+    if (!["approved", "rejected"].includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: "Status must be approved or rejected",
+      });
+    }
+
+    const leave = await LeaveRequest.findOne({
+      _id: req.params.id,
+      status: "pending",
+    });
+
+    if (!leave) {
+      return res.status(404).json({
+        success: false,
+        message: "Pending leave request not found",
+      });
+    }
+
+    if (status === "rejected") {
+      leave.status = "rejected";
+      leave.reviewedBy = req.user._id;
+      leave.reviewedAt = new Date();
+      await leave.save();
+
+      return res.status(200).json({
+        success: true,
+        message: "Leave request rejected successfully",
+        leave,
+      });
+    }
+
+    const slots = await Slot.find({
+      doctorId: leave.doctorId,
+      date: {
+        $gte: leave.startDate,
+        $lte: leave.endDate,
+      },
+    });
+
+    const slotIds = slots.map((slot) => slot._id);
+
+    const bookings = await Booking.find({
+      doctorId: leave.doctorId,
+      appointmentDate: {
+        $gte: leave.startDate,
+        $lte: leave.endDate,
+      },
+      status: "confirmed",
+    });
+
+    // Cancel confirmed bookings
+    for (const booking of bookings) {
+      const cancelled = await Booking.findOneAndUpdate(
+        {
+          _id: booking._id,
+          status: "confirmed",
+        },
+        {
+          status: "cancelled",
+        },
+        { new: true }
+      );
+
+      if (cancelled) {
+        await Slot.findOneAndUpdate(
+          {
+            _id: booking.slotId,
+            bookedCount: { $gt: 0 },
+          },
+          {
+            $inc: { bookedCount: -1 },
+          }
+        );
+
+        await Notification.create({
+          userId: booking.customerId,
+          title: "Appointment Cancelled",
+          message: `Your appointment on ${booking.appointmentDate} has been cancelled because the doctor is on leave. Please book another available slot.`,
+          type: "leave",
+        });
+      }
+    }
+
+    const affectedDates = new Set(bookings.map((booking) => booking.appointmentDate));
+    for (const date of affectedDates) {
+      await syncQueueCounter(leave.doctorId, date);
+    }
+
+    // Disable slots
+    await Slot.updateMany(
+      { _id: { $in: slotIds } },
+      { $set: { isActive: false } }
+    );
+
+    // Approve leave
+    leave.status = "approved";
+    leave.reviewedBy = req.user._id;
+    leave.reviewedAt = new Date();
+    await leave.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Leave approved successfully",
+      cancelledAppointments: bookings.length,
+      leave,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+export const getAdminDashboard = async (req, res) => {
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+
+    const [
+      totalCustomers,
+      totalDoctors,
+      totalBookings,
+      todayBookings,
+      pendingLeaves,
+      confirmedBookings,
+      cancelledBookings,
+    ] = await Promise.all([
+      User.countDocuments({ role: "customer" }),
+      Doctor.countDocuments(),
+      Booking.countDocuments(),
+      Booking.countDocuments({ appointmentDate: today }),
+      LeaveRequest.countDocuments({ status: "pending" }),
+      Booking.countDocuments({ status: "confirmed" }),
+      Booking.countDocuments({ status: "cancelled" }),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      dashboard: {
+        totalCustomers,
+        totalDoctors,
+        totalBookings,
+        todayBookings,
+        pendingLeaves,
+        confirmedBookings,
+        cancelledBookings,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
