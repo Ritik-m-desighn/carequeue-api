@@ -6,7 +6,7 @@ import { adminService } from "../services/adminService.js";
 import { getApiError } from "../services/api.js";
 import "./admin-doctors.css";
 
-const blankDoctor = { name: "", email: "", password: "", specialization: "", contactNumber: "", clinicName: "" };
+const blankDoctor = { name: "", email: "", password: "", specialization: "", contactNumber: "", clinicName: "", timeZone: "Asia/Kolkata" };
 
 export default function AdminDoctors() {
   const { logout } = useAuth();
@@ -40,7 +40,7 @@ export default function AdminDoctors() {
   function openEdit(doctor) {
     setEditing(doctor);
     setModalMode("edit");
-    setForm({ name: doctor.name, email: doctor.userId?.email || "", password: "", specialization: doctor.specialization, contactNumber: doctor.contactNumber, clinicName: doctor.clinicName });
+    setForm({ name: doctor.name, email: doctor.userId?.email || "", password: "", specialization: doctor.specialization, contactNumber: doctor.contactNumber, clinicName: doctor.clinicName, timeZone: doctor.timeZone || "Asia/Kolkata" });
     setError(""); setNotice("");
   }
   function closeModal() { setEditing(null); setModalMode(null); setError(""); }
@@ -50,7 +50,7 @@ export default function AdminDoctors() {
     event.preventDefault(); setSaving(true); setError(""); setNotice("");
     try {
       if (modalMode === "edit") {
-        await adminService.updateDoctor(editing._id, { specialization: form.specialization, contactNumber: form.contactNumber, clinicName: form.clinicName });
+        await adminService.updateDoctor(editing._id, { specialization: form.specialization, contactNumber: form.contactNumber, clinicName: form.clinicName, timeZone: form.timeZone });
         setNotice(`${editing.name}’s details have been updated.`);
       } else {
         await adminService.createDoctor({ ...form, email: form.email.trim().toLowerCase() });
@@ -103,7 +103,7 @@ export default function AdminDoctors() {
 
 function DoctorModal({ title, editing, onClose, form, changeField, onSubmit, saving, error }) {
   return <div className="doctor-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="doctor-modal" role="dialog" aria-modal="true" aria-labelledby="doctor-modal-title"><div className="doctor-modal-heading"><div><span className="eyebrow">DOCTOR DETAILS</span><h2 id="doctor-modal-title">{title}</h2></div><button className="doctor-modal-close" onClick={onClose} aria-label="Close"><X size={18} /></button></div>{error && <div className="admin-doctors-message admin-doctors-error" role="alert">{error}</div>}<form className="doctor-modal-form" onSubmit={onSubmit}>
-    {!editing && <><label>Doctor name<input name="name" value={form.name} onChange={changeField} required /></label><label>Email address<input type="email" name="email" value={form.email} onChange={changeField} required /></label><label className="modal-full-width">Temporary password<input type="password" name="password" value={form.password} onChange={changeField} minLength={8} required /><small>Share this securely with the doctor. They can sign in with it.</small></label></>}<label>Specialization<input name="specialization" value={form.specialization} onChange={changeField} required /></label><label>Contact number<input type="tel" name="contactNumber" value={form.contactNumber} onChange={changeField} required /></label><label className="modal-full-width">Clinic name<input name="clinicName" value={form.clinicName} onChange={changeField} required /></label>
+    {!editing && <><label>Doctor name<input name="name" value={form.name} onChange={changeField} required /></label><label>Email address<input type="email" name="email" value={form.email} onChange={changeField} required /></label><label className="modal-full-width">Temporary password<input type="password" name="password" value={form.password} onChange={changeField} minLength={8} required /><small>Share this securely with the doctor. They can sign in with it.</small></label></>}<label>Specialization<input name="specialization" value={form.specialization} onChange={changeField} required /></label><label>Contact number<input type="tel" name="contactNumber" value={form.contactNumber} onChange={changeField} required /></label><label>Clinic name<input name="clinicName" value={form.clinicName} onChange={changeField} required /></label><label>Clinic timezone<input name="timeZone" value={form.timeZone} onChange={changeField} required placeholder="Asia/Kolkata" /><small>Use an IANA timezone such as Asia/Kolkata.</small></label>
     <div className="doctor-modal-footer"><button type="button" className="modal-cancel" onClick={onClose}>Cancel</button><button type="submit" className="add-doctor-button" disabled={saving}><Check size={14} />{saving ? "Saving…" : "Save details"}</button></div>
   </form></section></div>;
 }

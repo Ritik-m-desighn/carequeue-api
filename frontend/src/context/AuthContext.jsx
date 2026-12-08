@@ -29,10 +29,14 @@ export function AuthProvider({ children }) {
 
   const login = async (email, password) => {
     const result = await authService.login({ email: email.trim().toLowerCase(), password });
+    const authenticatedUser = {
+      ...result.user,
+      _id: result.user._id || result.user.id,
+    };
     localStorage.setItem("carequeue_token", result.token);
-    localStorage.setItem("carequeue_user", JSON.stringify(result.user));
-    setUser(result.user);
-    return result.user;
+    localStorage.setItem("carequeue_user", JSON.stringify(authenticatedUser));
+    setUser(authenticatedUser);
+    return authenticatedUser;
   };
 
   const value = useMemo(

@@ -5,6 +5,7 @@ import { useAuth } from "../context/AuthContext.jsx";
 import { customerService } from "../services/customerService.js";
 import { getApiError } from "../services/api.js";
 import { useRealtime } from "../context/RealtimeContext.jsx";
+import { getClinicDate } from "../utils/date.js";
 import "./customer-dashboard.css";
 
 function formatDate(value) {
@@ -51,10 +52,9 @@ export default function CustomerDashboard() {
     };
   }, [socket, loadAppointments]);
 
-  const today = new Date().toISOString().slice(0, 10);
   const upcoming = useMemo(() => appointments
-    .filter((appointment) => appointment.status === "confirmed" && appointment.appointmentDate >= today)
-    .sort((a, b) => a.appointmentDate.localeCompare(b.appointmentDate) || (a.slotId?.startTime || "").localeCompare(b.slotId?.startTime || "")), [appointments, today]);
+    .filter((appointment) => appointment.status === "confirmed" && appointment.appointmentDate >= getClinicDate(new Date(), appointment.doctorId?.timeZone))
+    .sort((a, b) => a.appointmentDate.localeCompare(b.appointmentDate) || (a.slotId?.startTime || "").localeCompare(b.slotId?.startTime || "")), [appointments]);
   const nextAppointment = upcoming[0];
   const completedCount = appointments.filter((appointment) => appointment.status === "completed").length;
 

@@ -8,6 +8,9 @@ import LeaveRequest from "../models/LeaveRequest.js";
 import { syncQueueCounter } from "../utils/queue.js";
 import { createUserNotification } from "../services/notificationService.js";
 import { emitToDoctor, emitToRole, emitToUser } from "../config/socket.js";
+import { hasApprovedLeave } from "../utils/leave.js";
+import { getClinicDate, isValidTimeZone } from "../utils/date.js";
+import { HttpError, withTransaction } from "../utils/transaction.js";
 
 export const createDoctor = async (req, res) => {
   try {
@@ -18,6 +21,7 @@ export const createDoctor = async (req, res) => {
       specialization,
       contactNumber,
       clinicName,
+      timeZone,
     } = req.body;
 
     if (
@@ -32,6 +36,11 @@ export const createDoctor = async (req, res) => {
         success: false,
         message: "All fields are required",
       });
+    }
+
+    const doctorTimeZone = timeZone || "Asia/Kolkata";
+    if (!isValidTimeZone(doctorTimeZone)) {
+      return res.status(400).json({ success: false, message: "timeZone must be a valid IANA timezone, such as Asia/Kolkata" });
     }
 
     const existingUser = await User.findOne({ email });
@@ -58,6 +67,7 @@ export const createDoctor = async (req, res) => {
       specialization,
       contactNumber,
       clinicName,
+      timeZone: doctorTimeZone,
     });
 
     return res.status(201).json({
@@ -171,7 +181,7 @@ export const getDoctorById = async (req, res) => {
 
 export const updateDoctor = async (req, res) => {
   try {
-    const { specialization, contactNumber, clinicName, isAvailable } =
+    const { specialization, contactNumber, clinicName, isAvailable, timeZone } =
       req.body;
 
     const doctor = await Doctor.findById(req.params.id);
@@ -193,6 +203,13 @@ export const updateDoctor = async (req, res) => {
 
     if (clinicName !== undefined) {
       doctor.clinicName = clinicName;
+    }
+
+    if (timeZone !== undefined) {
+      if (typeof timeZone !== "string" || !isValidTimeZone(timeZone)) {
+        return res.status(400).json({ success: false, message: "timeZone must be a valid IANA timezone, such as Asia/Kolkata" });
+      }
+      doctor.timeZone = timeZone;
     }
 
     if (isAvailable !== undefined) {
@@ -300,6 +317,10 @@ export const createSlot = async (req, res) => {
       });
     }
 
+    if (await hasApprovedLeave(doctor._id, date)) {
+      return res.status(409).json({ success: false, message: "Cannot create a slot during approved doctor leave" });
+    }
+
     const slot = await Slot.create({
       doctorId,
       date,
@@ -367,6 +388,11 @@ export const updateSlot = async (req, res) => {
       });
     }
 
+    const resultingActiveState = isActive === undefined ? slot.isActive : isActive;
+    if (resultingActiveState && await hasApprovedLeave(slot.doctorId, slot.date)) {
+      return res.status(409).json({ success: false, message: "Cannot activate a slot during approved doctor leave" });
+    }
+
     if (startTime !== undefined) {
       slot.startTime = startTime;
     }
@@ -432,6 +458,16 @@ export const updateSlotStatus = async (req, res) => {
         success: false,
         message: "isActive must be true or false",
       });
+    }
+
+    if (isActive) {
+      const slot = await Slot.findById(req.params.id).select("doctorId date");
+      if (!slot) {
+        return res.status(404).json({ success: false, message: "Slot not found" });
+      }
+      if (await hasApprovedLeave(slot.doctorId, slot.date)) {
+        return res.status(409).json({ success: false, message: "Cannot activate a slot during approved doctor leave" });
+      }
     }
 
     const slot = await Slot.findByIdAndUpdate(
@@ -517,38 +553,24 @@ export const getBookingById = async (req, res) => {
 
 export const cancelBookingByAdmin = async (req, res) => {
   try {
-    const booking = await Booking.findOneAndUpdate(
-      {
-        _id: req.params.id,
-        status: "confirmed",
-      },
-      {
-        status: "cancelled",
-      },
-      {
-        new: true,
-      }
-    );
+    const { booking, updatedSlot } = await withTransaction(async (session) => {
+      const booking = await Booking.findOneAndUpdate(
+        { _id: req.params.id, status: "confirmed" },
+        { status: "cancelled" },
+        { new: true, session }
+      );
+      if (!booking) throw new HttpError(404, "Confirmed booking not found");
 
-    if (!booking) {
-      return res.status(404).json({
-        success: false,
-        message: "Confirmed booking not found",
-      });
-    }
+      const updatedSlot = await Slot.findOneAndUpdate(
+        { _id: booking.slotId, bookedCount: { $gt: 0 } },
+        { $inc: { bookedCount: -1 } },
+        { new: true, session }
+      );
+      if (!updatedSlot) throw new Error("Could not release appointment slot capacity");
 
-    const updatedSlot = await Slot.findOneAndUpdate(
-      {
-        _id: booking.slotId,
-        bookedCount: { $gt: 0 },
-      },
-      {
-        $inc: { bookedCount: -1 },
-      },
-      { new: true }
-    );
-
-    await syncQueueCounter(booking.doctorId, booking.appointmentDate);
+      await syncQueueCounter(booking.doctorId, booking.appointmentDate, undefined, session);
+      return { booking, updatedSlot };
+    });
 
     const cancellationEvent = {
       bookingId: booking._id.toString(),
@@ -594,6 +616,7 @@ export const cancelBookingByAdmin = async (req, res) => {
       booking,
     });
   } catch (error) {
+    if (error instanceof HttpError) return res.status(error.status).json({ success: false, message: error.message });
     return res.status(500).json({
       success: false,
       message: error.message,
@@ -670,23 +693,13 @@ export const reviewLeaveRequest = async (req, res) => {
       });
     }
 
-    const leave = await LeaveRequest.findOne({
-      _id: req.params.id,
-      status: "pending",
-    });
-
-    if (!leave) {
-      return res.status(404).json({
-        success: false,
-        message: "Pending leave request not found",
-      });
-    }
-
     if (status === "rejected") {
-      leave.status = "rejected";
-      leave.reviewedBy = req.user._id;
-      leave.reviewedAt = new Date();
-      await leave.save();
+      const leave = await LeaveRequest.findOneAndUpdate(
+        { _id: req.params.id, status: "pending" },
+        { status: "rejected", reviewedBy: req.user._id, reviewedAt: new Date() },
+        { new: true, runValidators: true }
+      );
+      if (!leave) return res.status(404).json({ success: false, message: "Pending leave request not found" });
 
       const doctor = await Doctor.findById(leave.doctorId).select("userId");
       if (doctor) {
@@ -708,84 +721,80 @@ export const reviewLeaveRequest = async (req, res) => {
       });
     }
 
-    const slots = await Slot.find({
-      doctorId: leave.doctorId,
-      date: {
-        $gte: leave.startDate,
-        $lte: leave.endDate,
-      },
-    });
+    const { leave, cancelledBookings, updatedSlots, affectedDates } = await withTransaction(async (session) => {
+      const leave = await LeaveRequest.findOne({ _id: req.params.id, status: "pending" }).session(session);
+      if (!leave) throw new HttpError(404, "Pending leave request not found");
 
-    const slotIds = slots.map((slot) => slot._id);
+      leave.status = "approved";
+      leave.reviewedBy = req.user._id;
+      leave.reviewedAt = new Date();
+      await leave.save({ session });
 
-    const bookings = await Booking.find({
-      doctorId: leave.doctorId,
-      appointmentDate: {
-        $gte: leave.startDate,
-        $lte: leave.endDate,
-      },
-      status: "confirmed",
-    });
+      const slots = await Slot.find({
+        doctorId: leave.doctorId,
+        date: { $gte: leave.startDate, $lte: leave.endDate },
+      }).session(session);
+      const bookings = await Booking.find({
+        doctorId: leave.doctorId,
+        appointmentDate: { $gte: leave.startDate, $lte: leave.endDate },
+        status: "confirmed",
+      }).session(session);
 
-    // Cancel confirmed bookings
-    for (const booking of bookings) {
-      const cancelled = await Booking.findOneAndUpdate(
-        {
-          _id: booking._id,
-          status: "confirmed",
-        },
-        {
-          status: "cancelled",
-        },
-        { new: true }
-      );
-
-      if (cancelled) {
-        await Slot.findOneAndUpdate(
-          {
-            _id: booking.slotId,
-            bookedCount: { $gt: 0 },
-          },
-          {
-            $inc: { bookedCount: -1 },
-          }
+      const cancelledBookings = [];
+      for (const booking of bookings) {
+        const cancelled = await Booking.findOneAndUpdate(
+          { _id: booking._id, status: "confirmed" },
+          { status: "cancelled" },
+          { new: true, session }
         );
+        if (!cancelled) continue;
 
-        await createUserNotification({
-          userId: booking.customerId,
-          title: "Appointment Cancelled",
-          message: `Your appointment on ${booking.appointmentDate} has been cancelled because the doctor is on leave. Please book another available slot.`,
-          type: "leave",
-        });
-        const cancellationEvent = {
-          bookingId: cancelled._id.toString(),
-          doctorId: leave.doctorId.toString(),
-          appointmentDate: cancelled.appointmentDate,
-          tokenNumber: cancelled.tokenNumber,
-          status: cancelled.status,
-        };
-        emitToUser(cancelled.customerId, "bookingCancelled", cancellationEvent);
-        emitToDoctor(leave.doctorId, "bookingCancelled", cancellationEvent);
-        emitToRole("admin", "bookingCancelled", cancellationEvent);
-        emitToRole("customer", "bookingCancelled", cancellationEvent);
-        emitToRole("customer", "queueUpdated", { doctorId: leave.doctorId.toString(), date: cancelled.appointmentDate });
+        const releasedSlot = await Slot.findOneAndUpdate(
+          { _id: booking.slotId, bookedCount: { $gt: 0 } },
+          { $inc: { bookedCount: -1 } },
+          { new: true, session }
+        );
+        if (!releasedSlot) throw new Error(`Could not release slot capacity for booking ${booking._id}`);
+        cancelledBookings.push(cancelled);
       }
+
+      const affectedDates = [...new Set(bookings.map((booking) => booking.appointmentDate))];
+      for (const date of affectedDates) {
+        await syncQueueCounter(leave.doctorId, date, undefined, session);
+      }
+
+      const slotIds = slots.map((slot) => slot._id);
+      await Slot.updateMany({ _id: { $in: slotIds } }, { $set: { isActive: false } }, { session });
+      const updatedSlots = await Slot.find({ _id: { $in: slotIds } }).session(session);
+      return { leave, cancelledBookings, updatedSlots, affectedDates };
+    });
+
+    for (const cancelled of cancelledBookings) {
+      await createUserNotification({
+        userId: cancelled.customerId,
+        title: "Appointment Cancelled",
+        message: `Your appointment on ${cancelled.appointmentDate} has been cancelled because the doctor is on leave. Please book another available slot.`,
+        type: "leave",
+      });
+      const cancellationEvent = {
+        bookingId: cancelled._id.toString(),
+        doctorId: leave.doctorId.toString(),
+        appointmentDate: cancelled.appointmentDate,
+        tokenNumber: cancelled.tokenNumber,
+        status: cancelled.status,
+      };
+      emitToUser(cancelled.customerId, "bookingCancelled", cancellationEvent);
+      emitToDoctor(leave.doctorId, "bookingCancelled", cancellationEvent);
+      emitToRole("admin", "bookingCancelled", cancellationEvent);
+      emitToRole("customer", "bookingCancelled", cancellationEvent);
+      emitToRole("customer", "queueUpdated", { doctorId: leave.doctorId.toString(), date: cancelled.appointmentDate });
     }
 
-    const affectedDates = new Set(bookings.map((booking) => booking.appointmentDate));
     for (const date of affectedDates) {
-      await syncQueueCounter(leave.doctorId, date);
       emitToDoctor(leave.doctorId, "queueUpdated", { doctorId: leave.doctorId.toString(), date });
       emitToRole("customer", "queueUpdated", { doctorId: leave.doctorId.toString(), date });
     }
 
-    // Disable slots
-    await Slot.updateMany(
-      { _id: { $in: slotIds } },
-      { $set: { isActive: false } }
-    );
-
-    const updatedSlots = await Slot.find({ _id: { $in: slotIds } });
     updatedSlots.forEach((slot) => {
       const slotEvent = {
         doctorId: leave.doctorId.toString(),
@@ -799,12 +808,6 @@ export const reviewLeaveRequest = async (req, res) => {
       emitToRole("admin", "slotUpdated", slotEvent);
       emitToDoctor(leave.doctorId, "slotUpdated", slotEvent);
     });
-
-    // Approve leave
-    leave.status = "approved";
-    leave.reviewedBy = req.user._id;
-    leave.reviewedAt = new Date();
-    await leave.save();
 
     const doctor = await Doctor.findById(leave.doctorId).select("userId");
     if (doctor) {
@@ -821,10 +824,11 @@ export const reviewLeaveRequest = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: "Leave approved successfully",
-      cancelledAppointments: bookings.length,
+      cancelledAppointments: cancelledBookings.length,
       leave,
     });
   } catch (error) {
+    if (error instanceof HttpError) return res.status(error.status).json({ success: false, message: error.message });
     return res.status(500).json({
       success: false,
       message: error.message,
@@ -834,13 +838,19 @@ export const reviewLeaveRequest = async (req, res) => {
 
 export const getAdminDashboard = async (req, res) => {
   try {
-    const today = new Date().toISOString().slice(0, 10);
+    const doctors = await Doctor.find().select("_id timeZone");
+    const todayFilters = doctors.map((doctor) => ({
+      doctorId: doctor._id,
+      appointmentDate: getClinicDate(new Date(), doctor.timeZone),
+    }));
+    const todayBookings = todayFilters.length
+      ? await Booking.countDocuments({ $or: todayFilters })
+      : 0;
 
     const [
       totalCustomers,
       totalDoctors,
       totalBookings,
-      todayBookings,
       pendingLeaves,
       confirmedBookings,
       cancelledBookings,
@@ -848,7 +858,6 @@ export const getAdminDashboard = async (req, res) => {
       User.countDocuments({ role: "customer" }),
       Doctor.countDocuments(),
       Booking.countDocuments(),
-      Booking.countDocuments({ appointmentDate: today }),
       LeaveRequest.countDocuments({ status: "pending" }),
       Booking.countDocuments({ status: "confirmed" }),
       Booking.countDocuments({ status: "cancelled" }),

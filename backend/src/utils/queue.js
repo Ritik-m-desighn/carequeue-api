@@ -3,8 +3,10 @@ import QueueCounter from "../models/QueueCounter.js";
 
 // Keep the current token on the earliest confirmed appointment that has not
 // yet been called. This skips cancelled or otherwise inactive tokens.
-export async function syncQueueCounter(doctorId, date, minimumTokenNumber) {
-  let counter = await QueueCounter.findOne({ doctorId, date });
+export async function syncQueueCounter(doctorId, date, minimumTokenNumber, session) {
+  let counterQuery = QueueCounter.findOne({ doctorId, date });
+  if (session) counterQuery = counterQuery.session(session);
+  let counter = await counterQuery;
   if (!counter) return null;
 
   // Avoid overwriting a counter changed by another request while we looked up
@@ -14,7 +16,7 @@ export async function syncQueueCounter(doctorId, date, minimumTokenNumber) {
       counter.currentTokenNumber,
       minimumTokenNumber ?? counter.currentTokenNumber
     );
-    const nextBooking = await Booking.findOne({
+    let nextBookingQuery = Booking.findOne({
       doctorId,
       appointmentDate: date,
       status: "confirmed",
@@ -22,12 +24,16 @@ export async function syncQueueCounter(doctorId, date, minimumTokenNumber) {
     })
       .sort({ tokenNumber: 1 })
       .select("tokenNumber");
+    if (session) nextBookingQuery = nextBookingQuery.session(session);
+    const nextBooking = await nextBookingQuery;
     const nextTokenNumber = nextBooking
       ? nextBooking.tokenNumber
       : counter.lastTokenNumber + 1;
 
     if (counter.currentTokenNumber === nextTokenNumber) return counter;
 
+    const updateOptions = { new: true };
+    if (session) updateOptions.session = session;
     const updated = await QueueCounter.findOneAndUpdate(
       {
         _id: counter._id,
@@ -35,12 +41,14 @@ export async function syncQueueCounter(doctorId, date, minimumTokenNumber) {
         lastTokenNumber: counter.lastTokenNumber,
       },
       { $set: { currentTokenNumber: nextTokenNumber } },
-      { new: true }
+      updateOptions
     );
 
     if (updated) return updated;
 
-    counter = await QueueCounter.findById(counter._id);
+    let refreshedCounterQuery = QueueCounter.findById(counter._id);
+    if (session) refreshedCounterQuery = refreshedCounterQuery.session(session);
+    counter = await refreshedCounterQuery;
     if (!counter) return null;
   }
 

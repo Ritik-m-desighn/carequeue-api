@@ -5,11 +5,11 @@ import { useAuth } from "../context/AuthContext.jsx";
 import { doctorService } from "../services/doctorService.js";
 import { getApiError } from "../services/api.js";
 import { useRealtime } from "../context/RealtimeContext.jsx";
+import { getClinicDate } from "../utils/date.js";
 import "./doctor-availability.css";
 
-function todayValue() {
-  const date = new Date();
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+function todayValue(timeZone) {
+  return getClinicDate(new Date(), timeZone);
 }
 
 function dateLabel(value) {
@@ -26,6 +26,7 @@ export default function DoctorAvailability() {
   const { logout } = useAuth();
   const { socket } = useRealtime();
   const [slots, setSlots] = useState([]);
+  const [timeZone, setTimeZone] = useState("Asia/Kolkata");
   const [dateFilter, setDateFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState("");
@@ -46,6 +47,10 @@ export default function DoctorAvailability() {
   useEffect(() => { loadSlots(); }, [loadSlots]);
 
   useEffect(() => {
+    doctorService.getProfile().then((doctor) => setTimeZone(doctor.timeZone || "Asia/Kolkata")).catch(() => {});
+  }, []);
+
+  useEffect(() => {
     if (!socket) return undefined;
     const refresh = () => loadSlots();
     socket.on("slotUpdated", refresh);
@@ -56,7 +61,7 @@ export default function DoctorAvailability() {
 
   function openCreate() {
     setEditing(null); setModalMode("create"); setError(""); setNotice("");
-    setForm({ date: todayValue(), startTime: "", endTime: "", capacity: "1" });
+    setForm({ date: todayValue(timeZone), startTime: "", endTime: "", capacity: "1" });
   }
   function openEdit(slot) {
     setEditing(slot); setModalMode("edit"); setError(""); setNotice("");
@@ -106,7 +111,7 @@ export default function DoctorAvailability() {
       </section>
     </div>
     {modalMode && <div className="availability-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeModal(); }}><section className="availability-modal" role="dialog" aria-modal="true" aria-labelledby="availability-modal-title"><div className="availability-modal-heading"><div><span className="eyebrow">YOUR APPOINTMENT SCHEDULE</span><h2 id="availability-modal-title">{modalMode === "create" ? "Add appointment time" : "Edit appointment time"}</h2></div><button className="availability-modal-close" onClick={closeModal} aria-label="Close"><X size={18} /></button></div>{error && <div className="availability-message availability-error" role="alert">{error}</div>}<form className="availability-form" onSubmit={saveSlot}>
-      {modalMode === "create" ? <label className="availability-full-width">Date<input type="date" name="date" min={todayValue()} value={form.date} onChange={changeField} required /></label> : <div className="availability-edit-summary"><strong>{dateLabel(editing.date)}</strong><span>{editing.bookedCount} currently booked</span></div>}
+      {modalMode === "create" ? <label className="availability-full-width">Date<input type="date" name="date" min={todayValue(timeZone)} value={form.date} onChange={changeField} required /></label> : <div className="availability-edit-summary"><strong>{dateLabel(editing.date)}</strong><span>{editing.bookedCount} currently booked</span></div>}
       <label>Start time<input type="time" name="startTime" value={form.startTime} onChange={changeField} required /></label><label>End time<input type="time" name="endTime" value={form.endTime} onChange={changeField} required /></label><label className="availability-full-width">Patient capacity<input type="number" name="capacity" min={Math.max(1, editing?.bookedCount || 0)} step="1" value={form.capacity} onChange={changeField} required /><small>Maximum number of patients who can book this time.</small></label>
       <div className="availability-modal-footer"><button type="button" className="availability-cancel" onClick={closeModal}>Cancel</button><button type="submit" className="availability-add-button" disabled={saving}><Check size={14} />{saving ? "Saving…" : modalMode === "create" ? "Add time" : "Save changes"}</button></div>
     </form></section></div>}

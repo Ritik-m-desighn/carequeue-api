@@ -6,7 +6,7 @@ import { doctorService } from "../services/doctorService.js";
 import { getApiError } from "../services/api.js";
 import "./doctor-profile.css";
 
-const emptyProfile = { name: "", specialization: "", contactNumber: "", clinicName: "" };
+const emptyProfile = { name: "", specialization: "", contactNumber: "", clinicName: "", timeZone: "Asia/Kolkata" };
 
 export default function DoctorProfile() {
   const { updateUser, logout } = useAuth();
@@ -23,6 +23,7 @@ export default function DoctorProfile() {
         specialization: doctor.specialization || "",
         contactNumber: doctor.contactNumber || "",
         clinicName: doctor.clinicName || "",
+        timeZone: doctor.timeZone || "Asia/Kolkata",
       }))
       .catch((requestError) => setError(getApiError(requestError)))
       .finally(() => setLoading(false));
@@ -42,6 +43,7 @@ export default function DoctorProfile() {
         specialization: updated.specialization || "",
         contactNumber: updated.contactNumber || "",
         clinicName: updated.clinicName || "",
+        timeZone: updated.timeZone || "Asia/Kolkata",
       });
       updateUser({ name: updated.name });
       setSuccess("Your profile has been updated.");
@@ -61,6 +63,7 @@ export default function DoctorProfile() {
           <label>Specialization<input name="specialization" value={profile.specialization} onChange={changeField} required maxLength={100} /></label>
           <label>Contact number<input name="contactNumber" type="tel" value={profile.contactNumber} onChange={changeField} required maxLength={30} /></label>
           <label>Clinic name<input name="clinicName" value={profile.clinicName} onChange={changeField} required maxLength={120} /></label>
+          <label>Clinic timezone<input name="timeZone" value={profile.timeZone} onChange={changeField} required placeholder="Asia/Kolkata" /><small>Use an IANA timezone such as Asia/Kolkata or America/New_York.</small></label>
           <div className="profile-form-footer"><span>Changes are saved to your doctor profile.</span><button type="submit" disabled={saving}><Save size={15} />{saving ? "Saving…" : "Save changes"}</button></div>
         </form>}
       </section>

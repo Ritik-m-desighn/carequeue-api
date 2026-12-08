@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "nodemon server.js",
+    "db:init-replica": "node src/seed/initReplicaSet.js",
     "seed:admin": "node src/seed/createAdmin.js",
     "test:queue": "node --test test/queue.test.js"
   },

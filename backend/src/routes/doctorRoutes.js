@@ -18,8 +18,10 @@ import {
 import { createBooking } from "../controllers/bookingController.js";
 import { protect } from "../middleware/authMiddleware.js";
 import { authorizeRoles } from "../middleware/roleMiddleware.js";
+import { validateObjectIdParam } from "../middleware/validateObjectId.js";
 
 const router = express.Router();
+router.param("id", validateObjectIdParam);
 
 router.get("/", getAllAvailableDoctors);
 router.patch(

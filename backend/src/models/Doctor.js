@@ -32,6 +32,12 @@ const doctorSchema = new mongoose.Schema(
       trim: true,
     },
 
+    timeZone: {
+      type: String,
+      default: "Asia/Kolkata",
+      trim: true,
+    },
+
     isAvailable: {
       type: Boolean,
       default: true,

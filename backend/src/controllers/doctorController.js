@@ -6,6 +6,9 @@ import LeaveRequest from "../models/LeaveRequest.js";
 import { syncQueueCounter } from "../utils/queue.js";
 import { createRoleNotifications, createUserNotification } from "../services/notificationService.js";
 import { emitToDoctor, emitToRole, emitToUser } from "../config/socket.js";
+import { hasApprovedLeave } from "../utils/leave.js";
+import { getClinicDate, isSlotBookable, isValidTimeZone } from "../utils/date.js";
+import { HttpError, withTransaction } from "../utils/transaction.js";
 
 export const getAllAvailableDoctors = async (req, res) => {
   try {
@@ -20,7 +23,7 @@ export const getAllAvailableDoctors = async (req, res) => {
       isAvailable: true,
       userId: { $in: activeUserIds },
     })
-      .select("name specialization clinicName contactNumber")
+      .select("name specialization clinicName contactNumber timeZone")
       .sort({ name: 1 });
 
     return res.status(200).json({
@@ -39,7 +42,7 @@ export const getAllAvailableDoctors = async (req, res) => {
 export const getDoctorDetails = async (req, res) => {
   try {
     const doctor = await Doctor.findById(req.params.id)
-      .select("name specialization clinicName contactNumber isAvailable userId");
+      .select("name specialization clinicName contactNumber isAvailable userId timeZone");
 
     if (!doctor || !doctor.isAvailable) {
       return res.status(404).json({
@@ -69,6 +72,7 @@ export const getDoctorDetails = async (req, res) => {
         specialization: doctor.specialization,
         clinicName: doctor.clinicName,
         contactNumber: doctor.contactNumber,
+        timeZone: doctor.timeZone,
       },
     });
   } catch (error) {
@@ -114,12 +118,27 @@ export const getDoctorSlots = async (req, res) => {
     if (date) {
       filter.date = date;
     } else {
-      filter.date = { $gte: new Date().toISOString().slice(0, 10) };
+      filter.date = { $gte: getClinicDate(new Date(), doctor.timeZone) };
     }
 
-    const slots = await Slot.find(filter)
+    const foundSlots = await Slot.find(filter)
       .select("date startTime endTime capacity bookedCount")
       .sort({ date: 1, startTime: 1 });
+    const slots = foundSlots.filter((slot) => isSlotBookable(slot.date, slot.startTime, new Date(), doctor.timeZone));
+
+    if (slots.length) {
+      const [firstSlot, lastSlot] = [slots[0], slots[slots.length - 1]];
+      const approvedLeaves = await LeaveRequest.find({
+        doctorId: doctor._id,
+        status: "approved",
+        startDate: { $lte: lastSlot.date },
+        endDate: { $gte: firstSlot.date },
+      }).select("startDate endDate");
+      const visibleSlots = slots.filter((slot) => !approvedLeaves.some(
+        (leave) => leave.startDate <= slot.date && leave.endDate >= slot.date
+      ));
+      return res.status(200).json({ success: true, count: visibleSlots.length, slots: visibleSlots });
+    }
 
     return res.status(200).json({
       success: true,
@@ -178,8 +197,8 @@ export const createMySlot = async (req, res) => {
       return res.status(400).json({ success: false, message: "Date, start time, end time and capacity are required" });
     }
     const parsedDate = new Date(`${date}T00:00:00.000Z`);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date || date < new Date().toISOString().slice(0, 10)) {
-      return res.status(400).json({ success: false, message: "Choose a valid date from today onwards" });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date) {
+      return res.status(400).json({ success: false, message: "Choose a valid calendar date" });
     }
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(endTime) || startTime >= endTime) {
       return res.status(400).json({ success: false, message: "End time must be after a valid start time" });
@@ -190,7 +209,17 @@ export const createMySlot = async (req, res) => {
 
     const doctor = await Doctor.findOne({ userId: req.user._id });
     if (!doctor) return res.status(404).json({ success: false, message: "Doctor profile not found" });
+    if (date < getClinicDate(new Date(), doctor.timeZone)) {
+      return res.status(400).json({ success: false, message: "Choose a date from today onwards in your clinic timezone" });
+    }
+    if (await hasApprovedLeave(doctor._id, date)) {
+      return res.status(409).json({ success: false, message: "You cannot create a slot during approved leave" });
+    }
     const slot = await Slot.create({ doctorId: doctor._id, date, startTime, endTime, capacity });
+    if (await hasApprovedLeave(doctor._id, date)) {
+      await Slot.updateOne({ _id: slot._id }, { $set: { isActive: false } });
+      return res.status(409).json({ success: false, message: "A leave request was approved for this date; the slot was not activated" });
+    }
     const slotEvent = { doctorId: doctor._id.toString(), slotId: slot._id.toString(), date, bookedCount: slot.bookedCount, capacity: slot.capacity, isActive: slot.isActive };
     emitToDoctor(doctor._id, "slotUpdated", slotEvent);
     emitToRole("customer", "slotUpdated", slotEvent);
@@ -211,6 +240,11 @@ export const updateMySlot = async (req, res) => {
     if (!slot) return res.status(404).json({ success: false, message: "Appointment slot not found" });
     const { startTime, endTime, capacity, isActive } = req.body;
 
+    const resultingActiveState = isActive === undefined ? slot.isActive : isActive;
+    if (resultingActiveState && await hasApprovedLeave(doctor._id, slot.date)) {
+      return res.status(409).json({ success: false, message: "You cannot activate a slot during approved leave" });
+    }
+
     if (startTime !== undefined) slot.startTime = startTime;
     if (endTime !== undefined) slot.endTime = endTime;
     if (capacity !== undefined) {
@@ -227,6 +261,11 @@ export const updateMySlot = async (req, res) => {
       return res.status(400).json({ success: false, message: "End time must be after a valid start time" });
     }
     await slot.save();
+    if (slot.isActive && await hasApprovedLeave(doctor._id, slot.date)) {
+      slot.isActive = false;
+      await slot.save();
+      return res.status(409).json({ success: false, message: "A leave request was approved for this date; the slot remains inactive" });
+    }
     const slotEvent = { doctorId: doctor._id.toString(), slotId: slot._id.toString(), date: slot.date, bookedCount: slot.bookedCount, capacity: slot.capacity, isActive: slot.isActive };
     emitToDoctor(doctor._id, "slotUpdated", slotEvent);
     emitToRole("customer", "slotUpdated", slotEvent);
@@ -293,57 +332,37 @@ export const updateAppointmentStatus = async (req, res) => {
       });
     }
 
-    const booking = await Booking.findOne({
-      _id: req.params.id,
-      doctorId: doctor._id,
-      status: "confirmed",
-    });
-
-    if (!booking) {
-      return res.status(404).json({
-        success: false,
-        message: "Confirmed appointment not found",
-      });
-    }
-
-    if (booking.appointmentDate > new Date().toISOString().slice(0, 10)) {
-      return res.status(400).json({
-        success: false,
-        message: "This appointment has not reached its date yet",
-      });
-    }
-
-    const counter = await syncQueueCounter(doctor._id, booking.appointmentDate);
-
-    if (!counter || counter.currentTokenNumber !== booking.tokenNumber) {
-      return res.status(400).json({
-        success: false,
-        message: "This appointment is not the current queue turn",
-      });
-    }
-
-    // Update only if the booking is still confirmed
-    const updatedBooking = await Booking.findOneAndUpdate(
-      {
-        _id: booking._id,
+    const { booking, updatedBooking, counter, updatedCounter } = await withTransaction(async (session) => {
+      const booking = await Booking.findOne({
+        _id: req.params.id,
+        doctorId: doctor._id,
         status: "confirmed",
-      },
-      { status },
-      { new: true }
-    );
+      }).session(session);
+      if (!booking) throw new HttpError(404, "Confirmed appointment not found");
+      if (booking.appointmentDate > getClinicDate(new Date(), doctor.timeZone)) {
+        throw new HttpError(400, "This appointment has not reached its date yet");
+      }
 
-    if (!updatedBooking) {
-      return res.status(409).json({
-        success: false,
-        message: "Appointment status was already changed",
-      });
-    }
+      const counter = await syncQueueCounter(doctor._id, booking.appointmentDate, undefined, session);
+      if (!counter || counter.currentTokenNumber !== booking.tokenNumber) {
+        throw new HttpError(400, "This appointment is not the current queue turn");
+      }
 
-    const updatedCounter = await syncQueueCounter(
-      doctor._id,
-      booking.appointmentDate,
-      booking.tokenNumber + 1
-    );
+      const updatedBooking = await Booking.findOneAndUpdate(
+        { _id: booking._id, status: "confirmed" },
+        { status },
+        { new: true, session }
+      );
+      if (!updatedBooking) throw new HttpError(409, "Appointment status was already changed");
+
+      const updatedCounter = await syncQueueCounter(
+        doctor._id,
+        booking.appointmentDate,
+        booking.tokenNumber + 1,
+        session
+      );
+      return { booking, updatedBooking, counter, updatedCounter };
+    });
 
     const customer = await User.findById(updatedBooking.customerId).select("_id");
     if (customer) {
@@ -382,6 +401,7 @@ export const updateAppointmentStatus = async (req, res) => {
       currentTokenNumber: updatedCounter?.currentTokenNumber ?? counter.currentTokenNumber,
     });
   } catch (error) {
+    if (error instanceof HttpError) return res.status(error.status).json({ success: false, message: error.message });
     return res.status(500).json({
       success: false,
       message: error.message,
@@ -402,8 +422,7 @@ export const getMyQueue = async (req, res) => {
       });
     }
 
-    const date =
-      req.query.date || new Date().toISOString().slice(0, 10);
+    const date = req.query.date || getClinicDate(new Date(), doctor.timeZone);
 
     const [queue, counter] = await Promise.all([
       Booking.find({
@@ -538,7 +557,7 @@ export const getDoctorDashboard = async (req, res) => {
       });
     }
 
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getClinicDate(new Date(), doctor.timeZone);
 
     const [
       totalAppointments,
@@ -593,7 +612,7 @@ export const getDoctorDashboard = async (req, res) => {
 
 export const updateMyDoctorProfile = async (req, res) => {
   try {
-    const { name, specialization, contactNumber, clinicName } = req.body;
+    const { name, specialization, contactNumber, clinicName, timeZone } = req.body;
 
     const doctor = await Doctor.findOne({ userId: req.user._id });
 
@@ -623,6 +642,12 @@ export const updateMyDoctorProfile = async (req, res) => {
     if (specialization !== undefined) doctor.specialization = specialization.trim();
     if (contactNumber !== undefined) doctor.contactNumber = contactNumber.trim();
     if (clinicName !== undefined) doctor.clinicName = clinicName.trim();
+    if (timeZone !== undefined) {
+      if (typeof timeZone !== "string" || !isValidTimeZone(timeZone)) {
+        return res.status(400).json({ success: false, message: "timeZone must be a valid IANA timezone, such as Asia/Kolkata" });
+      }
+      doctor.timeZone = timeZone;
+    }
 
     await doctor.save();
 

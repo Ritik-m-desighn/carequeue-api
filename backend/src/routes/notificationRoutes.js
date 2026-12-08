@@ -5,8 +5,10 @@ import {
   markMyNotificationAsRead,
 } from "../controllers/notificationController.js";
 import { protect } from "../middleware/authMiddleware.js";
+import { validateObjectIdParam } from "../middleware/validateObjectId.js";
 
 const router = express.Router();
+router.param("id", validateObjectIdParam);
 
 router.use(protect);
 router.get("/", getMyNotifications);
