@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Activity, Check, RefreshCw, Users } from "lucide-react";
 import { customerService } from "../services/customerService.js";
 import { getApiError } from "../services/api.js";
+import { useRealtime } from "../context/RealtimeContext.jsx";
 import "./queue-tracker.css";
 
 const statusText = {
@@ -12,6 +13,7 @@ const statusText = {
 };
 
 export default function QueueTracker({ bookingId }) {
+  const { socket } = useRealtime();
   const [queue, setQueue] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -25,6 +27,15 @@ export default function QueueTracker({ bookingId }) {
   }, [bookingId]);
 
   useEffect(() => { refresh(); }, [refresh]);
+
+  useEffect(() => {
+    if (!socket || !queue?.doctor?._id || !queue?.appointmentDate) return undefined;
+    const onQueueUpdate = (event) => {
+      if (event.doctorId === queue.doctor._id && event.date === queue.appointmentDate) refresh();
+    };
+    socket.on("queueUpdated", onQueueUpdate);
+    return () => socket.off("queueUpdated", onQueueUpdate);
+  }, [socket, queue?.doctor?._id, queue?.appointmentDate, refresh]);
 
   const appointmentDateLabel = queue?.appointmentDate
     ? new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" })

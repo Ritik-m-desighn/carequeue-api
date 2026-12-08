@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Activity, Check, Clock3, HeartPulse, LogOut, RefreshCw, Stethoscope, UserRound, UserX, CalendarOff, CalendarPlus } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
 import { doctorService } from "../services/doctorService.js";
 import { getApiError } from "../services/api.js";
+import { useRealtime } from "../context/RealtimeContext.jsx";
 import "./doctor-dashboard.css";
 
 function localDate() {
@@ -19,6 +20,7 @@ function timeLabel(value) {
 
 export default function DoctorDashboard() {
   const { user, logout } = useAuth();
+  const { socket } = useRealtime();
   const [date, setDate] = useState(localDate);
   const [summary, setSummary] = useState(null);
   const [queue, setQueue] = useState(null);
@@ -26,6 +28,7 @@ export default function DoctorDashboard() {
   const [busyId, setBusyId] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const realtimeRefresh = useRef(null);
 
   const loadDashboard = useCallback(async () => {
     setLoading(true); setError("");
@@ -39,6 +42,26 @@ export default function DoctorDashboard() {
   }, [date]);
 
   useEffect(() => { loadDashboard(); }, [loadDashboard]);
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    const refreshQueue = (event) => {
+      if (event?.date && event.date !== date) return;
+      clearTimeout(realtimeRefresh.current);
+      realtimeRefresh.current = setTimeout(() => loadDashboard(false), 100);
+    };
+    socket.on("queueUpdated", refreshQueue);
+    socket.on("bookingCreated", refreshQueue);
+    socket.on("bookingCancelled", refreshQueue);
+    socket.on("bookingStatusUpdated", refreshQueue);
+    return () => {
+      clearTimeout(realtimeRefresh.current);
+      socket.off("queueUpdated", refreshQueue);
+      socket.off("bookingCreated", refreshQueue);
+      socket.off("bookingCancelled", refreshQueue);
+      socket.off("bookingStatusUpdated", refreshQueue);
+    };
+  }, [socket, date, loadDashboard]);
 
   async function updateStatus(appointment, status) {
     setBusyId(appointment._id); setError(""); setNotice("");

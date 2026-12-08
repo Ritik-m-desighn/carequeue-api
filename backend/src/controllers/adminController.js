@@ -5,8 +5,9 @@ import Doctor from "../models/Doctor.js";
 import Slot from "../models/Slot.js";
 import Booking from "../models/Booking.js";
 import LeaveRequest from "../models/LeaveRequest.js";
-import Notification from "../models/Notification.js";
 import { syncQueueCounter } from "../utils/queue.js";
+import { createUserNotification } from "../services/notificationService.js";
+import { emitToDoctor, emitToRole, emitToUser } from "../config/socket.js";
 
 export const createDoctor = async (req, res) => {
   try {
@@ -536,17 +537,56 @@ export const cancelBookingByAdmin = async (req, res) => {
       });
     }
 
-    await Slot.findOneAndUpdate(
+    const updatedSlot = await Slot.findOneAndUpdate(
       {
         _id: booking.slotId,
         bookedCount: { $gt: 0 },
       },
       {
         $inc: { bookedCount: -1 },
-      }
+      },
+      { new: true }
     );
 
     await syncQueueCounter(booking.doctorId, booking.appointmentDate);
+
+    const cancellationEvent = {
+      bookingId: booking._id.toString(),
+      doctorId: booking.doctorId.toString(),
+      appointmentDate: booking.appointmentDate,
+      tokenNumber: booking.tokenNumber,
+      status: booking.status,
+    };
+    emitToUser(booking.customerId, "bookingCancelled", cancellationEvent);
+    emitToDoctor(booking.doctorId, "bookingCancelled", cancellationEvent);
+    emitToDoctor(booking.doctorId, "queueUpdated", { doctorId: booking.doctorId.toString(), date: booking.appointmentDate });
+    emitToRole("customer", "queueUpdated", { doctorId: booking.doctorId.toString(), date: booking.appointmentDate });
+    emitToRole("admin", "bookingCancelled", cancellationEvent);
+    emitToRole("customer", "slotUpdated", {
+      doctorId: booking.doctorId.toString(),
+      slotId: booking.slotId.toString(),
+      date: booking.appointmentDate,
+      bookedCount: updatedSlot?.bookedCount,
+      capacity: updatedSlot?.capacity,
+      isActive: updatedSlot?.isActive,
+    });
+
+    const doctor = await Doctor.findById(booking.doctorId).select("userId");
+    if (doctor) {
+      await createUserNotification({
+        userId: doctor.userId,
+        title: "Appointment Cancelled",
+        message: `Appointment token #${booking.tokenNumber} on ${booking.appointmentDate} was cancelled by the clinic.`,
+        type: "cancellation",
+      });
+    }
+
+    await createUserNotification({
+      userId: booking.customerId,
+      title: "Appointment Cancelled",
+      message: `Your appointment on ${booking.appointmentDate} was cancelled by the clinic.`,
+      type: "cancellation",
+    });
 
     return res.status(200).json({
       success: true,
@@ -648,6 +688,19 @@ export const reviewLeaveRequest = async (req, res) => {
       leave.reviewedAt = new Date();
       await leave.save();
 
+      const doctor = await Doctor.findById(leave.doctorId).select("userId");
+      if (doctor) {
+        await createUserNotification({
+          userId: doctor.userId,
+          title: "Leave Request Rejected",
+          message: `Your leave request from ${leave.startDate} to ${leave.endDate} was rejected.`,
+          type: "leave",
+        });
+        emitToUser(doctor.userId, "leaveStatusUpdated", { leaveId: leave._id.toString(), status: leave.status, startDate: leave.startDate, endDate: leave.endDate });
+        emitToDoctor(leave.doctorId, "leaveStatusUpdated", { leaveId: leave._id.toString(), status: leave.status, startDate: leave.startDate, endDate: leave.endDate });
+      }
+      emitToRole("admin", "leaveStatusUpdated", { leaveId: leave._id.toString(), status: leave.status });
+
       return res.status(200).json({
         success: true,
         message: "Leave request rejected successfully",
@@ -698,18 +751,32 @@ export const reviewLeaveRequest = async (req, res) => {
           }
         );
 
-        await Notification.create({
+        await createUserNotification({
           userId: booking.customerId,
           title: "Appointment Cancelled",
           message: `Your appointment on ${booking.appointmentDate} has been cancelled because the doctor is on leave. Please book another available slot.`,
           type: "leave",
         });
+        const cancellationEvent = {
+          bookingId: cancelled._id.toString(),
+          doctorId: leave.doctorId.toString(),
+          appointmentDate: cancelled.appointmentDate,
+          tokenNumber: cancelled.tokenNumber,
+          status: cancelled.status,
+        };
+        emitToUser(cancelled.customerId, "bookingCancelled", cancellationEvent);
+        emitToDoctor(leave.doctorId, "bookingCancelled", cancellationEvent);
+        emitToRole("admin", "bookingCancelled", cancellationEvent);
+        emitToRole("customer", "bookingCancelled", cancellationEvent);
+        emitToRole("customer", "queueUpdated", { doctorId: leave.doctorId.toString(), date: cancelled.appointmentDate });
       }
     }
 
     const affectedDates = new Set(bookings.map((booking) => booking.appointmentDate));
     for (const date of affectedDates) {
       await syncQueueCounter(leave.doctorId, date);
+      emitToDoctor(leave.doctorId, "queueUpdated", { doctorId: leave.doctorId.toString(), date });
+      emitToRole("customer", "queueUpdated", { doctorId: leave.doctorId.toString(), date });
     }
 
     // Disable slots
@@ -718,11 +785,38 @@ export const reviewLeaveRequest = async (req, res) => {
       { $set: { isActive: false } }
     );
 
+    const updatedSlots = await Slot.find({ _id: { $in: slotIds } });
+    updatedSlots.forEach((slot) => {
+      const slotEvent = {
+        doctorId: leave.doctorId.toString(),
+        slotId: slot._id.toString(),
+        date: slot.date,
+        bookedCount: slot.bookedCount,
+        capacity: slot.capacity,
+        isActive: false,
+      };
+      emitToRole("customer", "slotUpdated", slotEvent);
+      emitToRole("admin", "slotUpdated", slotEvent);
+      emitToDoctor(leave.doctorId, "slotUpdated", slotEvent);
+    });
+
     // Approve leave
     leave.status = "approved";
     leave.reviewedBy = req.user._id;
     leave.reviewedAt = new Date();
     await leave.save();
+
+    const doctor = await Doctor.findById(leave.doctorId).select("userId");
+    if (doctor) {
+      await createUserNotification({
+        userId: doctor.userId,
+        title: "Leave Request Approved",
+        message: `Your leave request from ${leave.startDate} to ${leave.endDate} was approved.`,
+        type: "leave",
+      });
+      emitToUser(doctor.userId, "leaveStatusUpdated", { leaveId: leave._id.toString(), status: leave.status, startDate: leave.startDate, endDate: leave.endDate });
+    }
+    emitToRole("admin", "leaveStatusUpdated", { leaveId: leave._id.toString(), status: leave.status });
 
     return res.status(200).json({
       success: true,

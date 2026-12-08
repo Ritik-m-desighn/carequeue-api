@@ -3,6 +3,7 @@ import { ArrowLeft, CalendarDays, CalendarClock, Check, ClipboardList, Clock3, M
 import { Link } from "react-router-dom";
 import { customerService } from "../services/customerService.js";
 import { getApiError } from "../services/api.js";
+import { useRealtime } from "../context/RealtimeContext.jsx";
 import "./my-appointments.css";
 import QueueTracker from "./QueueTracker.jsx";
 import "./queue-actions.css";
@@ -29,6 +30,7 @@ const statusLabels = {
 };
 
 export default function MyAppointments() {
+  const { socket } = useRealtime();
   const [appointments, setAppointments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -47,6 +49,19 @@ export default function MyAppointments() {
   }, []);
 
   useEffect(() => { loadAppointments(); }, [loadAppointments]);
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    const refresh = () => loadAppointments();
+    socket.on("bookingUpdated", refresh);
+    socket.on("bookingCancelled", refresh);
+    socket.on("bookingStatusUpdated", refresh);
+    return () => {
+      socket.off("bookingUpdated", refresh);
+      socket.off("bookingCancelled", refresh);
+      socket.off("bookingStatusUpdated", refresh);
+    };
+  }, [socket, loadAppointments]);
 
   async function confirmCancellation() {
     if (!cancelTarget) return;

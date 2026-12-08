@@ -4,6 +4,8 @@ import Slot from "../models/Slot.js";
 import Booking from "../models/Booking.js";
 import LeaveRequest from "../models/LeaveRequest.js";
 import { syncQueueCounter } from "../utils/queue.js";
+import { createRoleNotifications, createUserNotification } from "../services/notificationService.js";
+import { emitToDoctor, emitToRole, emitToUser } from "../config/socket.js";
 
 export const getAllAvailableDoctors = async (req, res) => {
   try {
@@ -189,6 +191,10 @@ export const createMySlot = async (req, res) => {
     const doctor = await Doctor.findOne({ userId: req.user._id });
     if (!doctor) return res.status(404).json({ success: false, message: "Doctor profile not found" });
     const slot = await Slot.create({ doctorId: doctor._id, date, startTime, endTime, capacity });
+    const slotEvent = { doctorId: doctor._id.toString(), slotId: slot._id.toString(), date, bookedCount: slot.bookedCount, capacity: slot.capacity, isActive: slot.isActive };
+    emitToDoctor(doctor._id, "slotUpdated", slotEvent);
+    emitToRole("customer", "slotUpdated", slotEvent);
+    emitToRole("admin", "slotUpdated", slotEvent);
     return res.status(201).json({ success: true, message: "Appointment slot created successfully", slot });
   } catch (error) {
     if (error.code === 11000) return res.status(409).json({ success: false, message: "A slot with this start time already exists on that date" });
@@ -221,6 +227,10 @@ export const updateMySlot = async (req, res) => {
       return res.status(400).json({ success: false, message: "End time must be after a valid start time" });
     }
     await slot.save();
+    const slotEvent = { doctorId: doctor._id.toString(), slotId: slot._id.toString(), date: slot.date, bookedCount: slot.bookedCount, capacity: slot.capacity, isActive: slot.isActive };
+    emitToDoctor(doctor._id, "slotUpdated", slotEvent);
+    emitToRole("customer", "slotUpdated", slotEvent);
+    emitToRole("admin", "slotUpdated", slotEvent);
     return res.status(200).json({ success: true, message: "Appointment slot updated successfully", slot });
   } catch (error) {
     if (error.code === 11000) return res.status(409).json({ success: false, message: "A slot with this start time already exists on that date" });
@@ -335,6 +345,36 @@ export const updateAppointmentStatus = async (req, res) => {
       booking.tokenNumber + 1
     );
 
+    const customer = await User.findById(updatedBooking.customerId).select("_id");
+    if (customer) {
+      await createUserNotification({
+        userId: customer._id,
+        title: status === "completed" ? "Visit Completed" : "Marked as No-show",
+        message: `Your appointment on ${updatedBooking.appointmentDate} was marked ${status === "completed" ? "completed" : "no-show"}.`,
+        type: "general",
+      });
+    }
+
+    const statusEvent = {
+      bookingId: updatedBooking._id.toString(),
+      doctorId: doctor._id.toString(),
+      appointmentDate: updatedBooking.appointmentDate,
+      tokenNumber: updatedBooking.tokenNumber,
+      status: updatedBooking.status,
+      currentTokenNumber: updatedCounter?.currentTokenNumber ?? counter.currentTokenNumber,
+    };
+    if (customer) emitToUser(customer._id, "bookingStatusUpdated", statusEvent);
+    emitToDoctor(doctor._id, "bookingStatusUpdated", statusEvent);
+    emitToDoctor(doctor._id, "queueUpdated", { doctorId: doctor._id.toString(), date: booking.appointmentDate });
+    emitToRole("customer", "queueUpdated", { doctorId: doctor._id.toString(), date: booking.appointmentDate });
+    emitToRole("admin", "bookingStatusUpdated", statusEvent);
+    await createRoleNotifications({
+      role: "admin",
+      title: status === "completed" ? "Visit Completed" : "Appointment Marked No-show",
+      message: `An appointment on ${updatedBooking.appointmentDate} was marked ${status === "completed" ? "completed" : "no-show"}.`,
+      type: "general",
+    });
+
     return res.status(200).json({
       success: true,
       message: "Appointment updated and queue advanced",
@@ -432,6 +472,15 @@ export const requestLeave = async (req, res) => {
       endDate,
       reason,
     });
+
+    await createRoleNotifications({
+      role: "admin",
+      title: "Doctor Leave Request",
+      message: `A doctor submitted a leave request from ${startDate} to ${endDate}.`,
+      type: "leave",
+    });
+    emitToUser(req.user._id, "leaveStatusUpdated", { leaveId: leave._id.toString(), status: leave.status, startDate, endDate });
+    emitToRole("admin", "leaveRequested", { leaveId: leave._id.toString(), doctorId: doctor._id.toString(), startDate, endDate, status: leave.status });
 
     return res.status(201).json({
       success: true,

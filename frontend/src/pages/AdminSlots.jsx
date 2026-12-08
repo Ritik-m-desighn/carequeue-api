@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
 import { adminService } from "../services/adminService.js";
 import { getApiError } from "../services/api.js";
+import { useRealtime } from "../context/RealtimeContext.jsx";
 import { useAutoRefresh } from "../hooks/useAutoRefresh.js";
 import "./admin-slots.css";
 
@@ -19,6 +20,7 @@ function timeLabel(value) {
 
 export default function AdminSlots() {
   const { logout } = useAuth();
+  const { socket } = useRealtime();
   const [slots, setSlots] = useState([]);
   const [doctorFilter, setDoctorFilter] = useState("all");
   const [dateFilter, setDateFilter] = useState("");
@@ -36,6 +38,13 @@ export default function AdminSlots() {
 
   useEffect(() => { loadSlots(); }, [loadSlots]);
   useAutoRefresh(() => loadSlots(false));
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    const refresh = () => loadSlots(false);
+    socket.on("slotUpdated", refresh);
+    return () => socket.off("slotUpdated", refresh);
+  }, [socket, loadSlots]);
 
   const doctors = useMemo(() => [...new Map(slots.filter((slot) => slot.doctorId?._id).map((slot) => [slot.doctorId._id, slot.doctorId])).values()].sort((a, b) => a.name.localeCompare(b.name)), [slots]);
   const filteredSlots = useMemo(() => slots.filter((slot) => (doctorFilter === "all" || slot.doctorId?._id === doctorFilter) && (!dateFilter || slot.date === dateFilter)), [slots, doctorFilter, dateFilter]);

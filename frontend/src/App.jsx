@@ -18,6 +18,8 @@ import AdminBookings from "./pages/AdminBookings.jsx";
 import AdminLeaves from "./pages/AdminLeaves.jsx";
 import DoctorAvailability from "./pages/DoctorAvailability.jsx";
 import PasswordRecovery from "./pages/PasswordRecovery.jsx";
+import NotificationCenter from "./components/NotificationCenter.jsx";
+import { RealtimeProvider } from "./context/RealtimeContext.jsx";
 
 function Landing() {
   const { user, loading } = useAuth();
@@ -27,6 +29,8 @@ function Landing() {
 
 export default function App() {
   return (
+    <RealtimeProvider>
+    <>
     <Routes>
       <Route path="/" element={<Landing />} />
       <Route path="/login" element={<AuthPage mode="login" />} />
@@ -55,5 +59,8 @@ export default function App() {
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    <NotificationCenter />
+    </>
+    </RealtimeProvider>
   );
 }

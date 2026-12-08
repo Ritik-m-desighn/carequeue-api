@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
 import { doctorService } from "../services/doctorService.js";
 import { getApiError } from "../services/api.js";
+import { useRealtime } from "../context/RealtimeContext.jsx";
 import "./doctor-availability.css";
 
 function todayValue() {
@@ -23,6 +24,7 @@ function timeLabel(value) {
 
 export default function DoctorAvailability() {
   const { logout } = useAuth();
+  const { socket } = useRealtime();
   const [slots, setSlots] = useState([]);
   const [dateFilter, setDateFilter] = useState("");
   const [loading, setLoading] = useState(true);
@@ -42,6 +44,13 @@ export default function DoctorAvailability() {
   }, []);
 
   useEffect(() => { loadSlots(); }, [loadSlots]);
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    const refresh = () => loadSlots();
+    socket.on("slotUpdated", refresh);
+    return () => socket.off("slotUpdated", refresh);
+  }, [socket, loadSlots]);
 
   const filteredSlots = useMemo(() => slots.filter((slot) => !dateFilter || slot.date === dateFilter), [slots, dateFilter]);
 

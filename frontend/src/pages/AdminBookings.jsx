@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
 import { adminService } from "../services/adminService.js";
 import { getApiError } from "../services/api.js";
+import { useRealtime } from "../context/RealtimeContext.jsx";
 import { useAutoRefresh } from "../hooks/useAutoRefresh.js";
 import "./admin-bookings.css";
 
@@ -21,6 +22,7 @@ function timeLabel(value) {
 
 export default function AdminBookings() {
   const { logout } = useAuth();
+  const { socket } = useRealtime();
   const [bookings, setBookings] = useState([]);
   const [doctors, setDoctors] = useState([]);
   const [status, setStatus] = useState("all");
@@ -46,6 +48,13 @@ export default function AdminBookings() {
 
   useEffect(() => { loadData(); }, [loadData]);
   useAutoRefresh(() => loadData(false));
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    const refresh = () => loadData(false);
+    ["bookingCreated", "bookingCancelled", "bookingUpdated", "bookingStatusUpdated"].forEach((event) => socket.on(event, refresh));
+    return () => ["bookingCreated", "bookingCancelled", "bookingUpdated", "bookingStatusUpdated"].forEach((event) => socket.off(event, refresh));
+  }, [socket, loadData]);
 
   const filteredBookings = useMemo(() => {
     const search = query.trim().toLocaleLowerCase();

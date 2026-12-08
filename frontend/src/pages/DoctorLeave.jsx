@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
 import { doctorService } from "../services/doctorService.js";
 import { getApiError } from "../services/api.js";
+import { useRealtime } from "../context/RealtimeContext.jsx";
 import "./doctor-leave.css";
 
 function todayValue() {
@@ -17,6 +18,7 @@ function dateLabel(value) {
 
 export default function DoctorLeave() {
   const { logout } = useAuth();
+  const { socket } = useRealtime();
   const [form, setForm] = useState({ startDate: "", endDate: "", reason: "" });
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -32,6 +34,13 @@ export default function DoctorLeave() {
   }, []);
 
   useEffect(() => { loadRequests(); }, [loadRequests]);
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    const refresh = () => loadRequests();
+    socket.on("leaveStatusUpdated", refresh);
+    return () => socket.off("leaveStatusUpdated", refresh);
+  }, [socket, loadRequests]);
 
   function updateField(event) {
     setForm((current) => ({ ...current, [event.target.name]: event.target.value }));

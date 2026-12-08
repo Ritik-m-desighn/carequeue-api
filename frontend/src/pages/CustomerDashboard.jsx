@@ -4,6 +4,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
 import { customerService } from "../services/customerService.js";
 import { getApiError } from "../services/api.js";
+import { useRealtime } from "../context/RealtimeContext.jsx";
 import "./customer-dashboard.css";
 
 function formatDate(value) {
@@ -19,6 +20,7 @@ function formatTime(value) {
 }
 
 export default function CustomerDashboard() {
+  const { socket } = useRealtime();
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [doctorSearch, setDoctorSearch] = useState("");
@@ -35,6 +37,19 @@ export default function CustomerDashboard() {
   }, []);
 
   useEffect(() => { loadAppointments(); }, [loadAppointments]);
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    const refresh = () => loadAppointments();
+    socket.on("bookingUpdated", refresh);
+    socket.on("bookingCancelled", refresh);
+    socket.on("bookingStatusUpdated", refresh);
+    return () => {
+      socket.off("bookingUpdated", refresh);
+      socket.off("bookingCancelled", refresh);
+      socket.off("bookingStatusUpdated", refresh);
+    };
+  }, [socket, loadAppointments]);
 
   const today = new Date().toISOString().slice(0, 10);
   const upcoming = useMemo(() => appointments

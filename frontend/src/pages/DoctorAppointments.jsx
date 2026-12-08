@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
 import { doctorService } from "../services/doctorService.js";
 import { getApiError } from "../services/api.js";
+import { useRealtime } from "../context/RealtimeContext.jsx";
 import "./doctor-appointments.css";
 
 const statusOptions = ["all", "confirmed", "completed", "cancelled", "no_show"];
@@ -19,6 +20,7 @@ function timeLabel(value) {
 }
 
 export default function DoctorAppointments() {
+  const { socket } = useRealtime();
   const { logout } = useAuth();
   const [appointments, setAppointments] = useState([]);
   const [status, setStatus] = useState("all");
@@ -35,6 +37,21 @@ export default function DoctorAppointments() {
   }, []);
 
   useEffect(() => { loadAppointments(); }, [loadAppointments]);
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    const refresh = () => loadAppointments();
+    socket.on("bookingCreated", refresh);
+    socket.on("bookingCancelled", refresh);
+    socket.on("bookingRescheduled", refresh);
+    socket.on("bookingStatusUpdated", refresh);
+    return () => {
+      socket.off("bookingCreated", refresh);
+      socket.off("bookingCancelled", refresh);
+      socket.off("bookingRescheduled", refresh);
+      socket.off("bookingStatusUpdated", refresh);
+    };
+  }, [socket, loadAppointments]);
 
   const filteredAppointments = useMemo(() => {
     const search = query.trim().toLocaleLowerCase();

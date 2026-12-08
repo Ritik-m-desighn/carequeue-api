@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
 import { adminService } from "../services/adminService.js";
 import { getApiError } from "../services/api.js";
+import { useRealtime } from "../context/RealtimeContext.jsx";
 import { useAutoRefresh } from "../hooks/useAutoRefresh.js";
 import "./admin-dashboard.css";
 
@@ -18,6 +19,7 @@ const statCards = [
 
 export default function AdminDashboard() {
   const { user, logout } = useAuth();
+  const { socket } = useRealtime();
   const [dashboard, setDashboard] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -33,6 +35,13 @@ export default function AdminDashboard() {
 
   useEffect(() => { loadDashboard(); }, [loadDashboard]);
   useAutoRefresh(() => loadDashboard(false));
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    const refresh = () => loadDashboard(false);
+    ["bookingCreated", "bookingCancelled", "bookingUpdated", "bookingStatusUpdated", "leaveRequested", "leaveStatusUpdated"].forEach((event) => socket.on(event, refresh));
+    return () => ["bookingCreated", "bookingCancelled", "bookingUpdated", "bookingStatusUpdated", "leaveRequested", "leaveStatusUpdated"].forEach((event) => socket.off(event, refresh));
+  }, [socket, loadDashboard]);
 
   return <main className="admin-dashboard-shell">
     <header className="workspace-nav"><Link className="admin-brand" to="/admin"><span className="brand-mark"><HeartPulse size={21} /></span> CareQueue <small>ADMIN</small></Link><button className="logout-button" onClick={logout}><LogOut size={16} /> Sign out</button></header>

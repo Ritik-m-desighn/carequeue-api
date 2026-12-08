@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, ArrowRight, CalendarDays, Check, Clock3, MapPin, Phone, RefreshCw, Search, Stethoscope, X } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
 import { customerService } from "../services/customerService.js";
+import { useRealtime } from "../context/RealtimeContext.jsx";
 import { getApiError } from "../services/api.js";
 import "./customer-booking.css";
 import "./customer-search.css";
@@ -16,6 +17,7 @@ function timeLabel(value) {
 }
 
 export default function CustomerBooking() {
+  const { socket } = useRealtime();
   const [searchParams] = useSearchParams();
   const [doctors, setDoctors] = useState([]);
   const [slots, setSlots] = useState([]);
@@ -70,6 +72,24 @@ export default function CustomerBooking() {
       setSlots([]);
     }
   }, [filteredDoctors, selectedDoctor]);
+
+  useEffect(() => {
+    if (!socket || !selectedDoctor) return undefined;
+    let active = true;
+    const refreshSlots = (event) => {
+      if (event.doctorId !== selectedDoctor._id) return;
+      customerService.getAvailableSlots(selectedDoctor._id).then((nextSlots) => {
+        if (!active) return;
+        setSlots(nextSlots);
+        setSelectedSlot((current) => current && nextSlots.some((slot) => slot._id === current._id) ? current : null);
+      }).catch(() => {});
+    };
+    socket.on("slotUpdated", refreshSlots);
+    return () => {
+      active = false;
+      socket.off("slotUpdated", refreshSlots);
+    };
+  }, [socket, selectedDoctor]);
 
   async function confirmBooking() {
     if (!selectedDoctor || !selectedSlot) return;

@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
 import { adminService } from "../services/adminService.js";
 import { getApiError } from "../services/api.js";
+import { useRealtime } from "../context/RealtimeContext.jsx";
 import { useAutoRefresh } from "../hooks/useAutoRefresh.js";
 import "./admin-leaves.css";
 
@@ -15,6 +16,7 @@ function dateLabel(value) {
 
 export default function AdminLeaves() {
   const { logout } = useAuth();
+  const { socket } = useRealtime();
   const [leaves, setLeaves] = useState([]);
   const [bookings, setBookings] = useState([]);
   const [status, setStatus] = useState("pending");
@@ -38,6 +40,17 @@ export default function AdminLeaves() {
 
   useEffect(() => { loadData(); }, [loadData]);
   useAutoRefresh(() => loadData(false));
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    const refresh = () => loadData(false);
+    socket.on("leaveRequested", refresh);
+    socket.on("leaveStatusUpdated", refresh);
+    return () => {
+      socket.off("leaveRequested", refresh);
+      socket.off("leaveStatusUpdated", refresh);
+    };
+  }, [socket, loadData]);
 
   const filteredLeaves = useMemo(() => {
     const search = query.trim().toLocaleLowerCase();
